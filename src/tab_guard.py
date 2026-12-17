@@ -105,34 +105,45 @@ def _view(client) -> Optional[Tuple[int, int, int, int]]:
 
 
 def point_of(name: str, client) -> Optional[Tuple[int, int]]:
-    """某个页签中心的屏幕物理像素坐标（按画面区还原，带/不带标签栏都对得上）。"""
+    """某个页签中心的屏幕物理像素坐标（16:9 / 4:3 各用自己标定的画面区坐标）。"""
+    import lister_geom
+
     rect = _client(client)
-    ratio = RATIOS.get(name)
-    scene = _scene(client) if rect is not None and ratio is not None else None
-    if rect is None or ratio is None or scene is None:
+    scene = _scene(client) if rect is not None else None
+    if rect is None or scene is None:
+        return None
+    g = lister_geom.geom(scene.mode)
+    base = g.tab_points.get(name) if g is not None else None
+    if g is None or base is None:
         return None
     sx0, sy0, sx1, sy1 = scene.rect
     sw = float(sx1 - sx0)
     sh = float(sy1 - sy0)
     if sw < 8 or sh < 16:
         return None
-    x = int(round(sx0 + float(ratio[0]) * sw))
-    y = int(round(sy0 + float(ratio[1]) * sh))
+    x = int(round(sx0 + float(base[0]) / float(g.base_w) * sw))
+    y = int(round(sy0 + float(base[1]) / float(g.base_h) * sh))
     return (x, y)
 
 
 def swatch_of(name: str, client) -> Optional[Tuple[int, int, int, int]]:
     """某个页签的「纯填充」取样矩形（物理像素，左上右下）。"""
+    import lister_geom
+
     rect = _client(client)
     pt = point_of(name, client)
     scene = _scene(client) if rect is not None else None
     if rect is None or pt is None or scene is None:
         return None
+    g = lister_geom.geom(scene.mode)
+    if g is None:
+        return None
     sw = float(scene.rect[2] - scene.rect[0])
     sh = float(scene.rect[3] - scene.rect[1])
-    w = max(10, int(round(SWATCH_W * sw)))
-    h = max(12, int(round(SWATCH_H * sh)))
-    cy = pt[1] + int(round(SWATCH_DY * sh))
+    dy, bw, bh = g.tab_swatch
+    w = max(10, int(round(bw / float(g.base_w) * sw)))
+    h = max(12, int(round(bh / float(g.base_h) * sh)))
+    cy = pt[1] + int(round(dy / float(g.base_h) * sh))
     x0 = pt[0] - w // 2
     y0 = cy - h // 2
     return (x0, y0, x0 + w, y0 + h)

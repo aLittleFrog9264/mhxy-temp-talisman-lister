@@ -61,6 +61,7 @@ from macro import (
     ROUND_TARGET_MIN_MS,
     STATE_UNKNOWN,
     ClickRecorder,
+    CrossModeError,
     MacroHotkeys,
     MacroPlayer,
     MacroStore,
@@ -123,13 +124,14 @@ def focus_play_window(target) -> Tuple[bool, str, int]:
 def lister_scene_problem(target) -> str:
     """当前游戏窗口是否可用于摆符。空串 = 可用（或还没找到窗口，交给原流程提示）。
 
-    摆符坐标只在 **16:9 画面区（1920×1080 基准）** 上标定过：
-      * 16:9 带多开标签栏（1920×1136，顶部 56px 标签栏）—— 默认标定形态；
-      * 16:9 不带标签栏（1920×1080，原生标题栏 / 独立窗口）—— 按画面区映射，等价；
-      * 侧边聊天面板撑宽客户区 —— 仍按 16:9 画面区宽度还原。
-    4:3 / 9:16 的界面**不是 16:9 的等比缩放**，没有实拍标定：这里直接返回原因，
-    调用方必须放弃摆符 / 录制 / 识别——宁可不干活，也不能拿 16:9 的坐标乱点
-    （错位点击可能误点上架/下架）。
+    摆符坐标在 **16:9 与 4:3 两种画面区**上分别标定过（见 `lister_geom.py`）：
+      * 16:9 基准 1920×1080：带多开标签栏（1920×1136 → 56px 标签栏）与
+        不带标签栏（1920×1080，原生标题栏 / 独立窗口）都按画面区映射；
+      * 4:3 基准 1536×1152：用户 2026-12-17 两张实拍（1536×1209，标签栏 57）标定：
+        4×5 格中心/格框、摊位计数两框、底栏页签、上架按钮；
+      * 侧边聊天面板撑宽客户区 —— 仍按画面区宽度还原。
+    9:16 竖屏等**没有标定**的比例：这里直接返回原因，调用方放弃摆符 / 录制 /
+    识别——宁可不干活，也不能拿别的比例的坐标乱点（错位可能误点上架/下架）。
     """
     try:
         hwnd = game_focus.resolve_hwnd(target)
@@ -153,10 +155,10 @@ def lister_scene_problem(target) -> str:
             "摆符只支持 16:9 画面（带不带多开标签栏都行）"
         )
     if not scene_geom.supports_lister(scene):
-        ratio = "4:3" if scene.mode == "4:3" else scene.mode
+        ratio = "9:16" if scene.mode == "9:16" else str(scene.mode or "未知")
         return (
-            "当前游戏窗口是 %s 画面：摆符坐标只标定过 16:9，"
-            "这个比例暂不支持（不会乱点）。请把游戏窗口调成 16:9"
+            "当前游戏窗口是 %s 画面：摆符只支持 16:9 与 4:3 画面，"
+            "这个比例暂不支持（不会乱点）。请把游戏窗口调成 16:9 或 4:3"
             "（标签页 / 非标签页启动都可以）" % ratio
         )
     return ""
@@ -419,8 +421,8 @@ class MacroPage(QWidget):
             "要重录：右键格子 →「重新录制」。"
             "进本页会认出「现在该摆哪一格」并点亮它（只认这一次；"
             "游戏窗口被挡住也认得出）。"
-            "支持 16:9 画面（带 / 不带多开标签栏均可）；4:3 画面暂未标定，"
-            "遇到会自动停手不乱点。"
+            "支持 16:9 与 4:3 画面（带 / 不带多开标签栏均可）；"
+            "其它比例暂未标定，遇到会自动停手不乱点。"
             % (POSITION_ROWS, POSITION_COLS)
         )
         sub.setObjectName("subtitle")
@@ -1060,8 +1062,8 @@ class MacroPage(QWidget):
             self.lbl_status.setText("「%s」还没有录动作" % name)
             self.refresh_slots()
             return
-        # 画面比例守卫（2026-12-17）：摆符坐标只标定过 16:9 画面区。
-        # 16:9 带/不带多开标签栏都支持；4:3 / 9:16 直接拒绝（不乱点）。
+        # 画面比例守卫（2026-12-17）：16:9 与 4:3 均已标定（含带/不带标签栏）；
+        # 9:16 等其它比例直接拒绝（不乱点）。
         problem = lister_scene_problem(self._game_target or macro.get("target"))
         if problem:
             self.lbl_status.setText("没开摆：%s" % problem)
@@ -1072,10 +1074,16 @@ class MacroPage(QWidget):
         # 那一刻的快照，别人买走你的货不会实时减（2026-12-10 用户实测）。满了也
         # 照常开摆，播中一旦读到 N == M 就停；买走造成的那点差额由用户自己补。
         # 关键一步：把「相对录制时窗口」的偏移换算到目标窗口**现在**的位置。
-        # 用户会拖动游戏窗口；不换算就会整体错位。
-        events, note = resolve_events_for_replay(
-            macro["events"], macro.get("target")
-        )
+        # 同比例平移/缩放；跨比例时用当前比例的标定格中心+上架按钮重合成两击。
+        try:
+            events, note = resolve_events_for_replay(
+                macro["events"], macro.get("target"), slot_name=name
+            )
+        except CrossModeError as e:
+            self.lbl_status.setText("没开摆：%s" % e)
+            self._notify("没开摆", str(e))
+            log("macro play aborted (cross-mode): %s" % e)
+            return
         # 开播前无条件重算倍速：用户可能刚改过「单轮上限」、或这一格刚被重录
         speed = self._apply_auto_speed(name, force=True) or int(self.spin_speed.value())
         loop = True                     # 一直摆到摊位列满（界面上没有开关）

@@ -27,6 +27,7 @@ from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 import numpy as np
 
+import lister_geom
 import scene_geom
 
 # 检测档次：只给 `scan_text`（兜底找「动态验证」弹窗）用
@@ -113,16 +114,20 @@ def box_to_ratio(
     img_h: int = CLIENT_BASE_H,
     *,
     src: str = "fixed",
+    alt43: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     """原 1920×1136（16:9 画面 1080 + 56 标签栏）客户区像素框 → 画面区比例。
 
-    2026-12-17（摆符助手 v1.0.0 抽离）：比例统一改为「画面区比例」——
+    2026-12-17（摆符助手 v1.0.0）：比例统一改为「画面区比例」——
     x / 1920、y 先减去基准标签栏 56 再 / 1080。16:9 带标签栏时与旧口径逐像素
-    等价；16:9 不带标签栏（客户区就是画面区）时由 `from_ratio` 直接还原到画面区，
-    不再把 56px 标签栏偏移算进去。
+    等价；16:9 不带标签栏（客户区就是画面区）时由 `from_ratio` 直接还原到画面区。
+
+    `alt43`：4:3 画面区比例（`lister_geom.content_region("4:3", ...)`）。4:3 的
+    界面布局不是 16:9 的等比缩放，必须单独标定；`from_ratio` 在 4:3 窗口下只认
+    这一项，没给就返回 None（拒绝抓图/点击）。
     """
     rx, ry, rw, rh = scene_geom.baseline_to_content(box, img_w, img_h)
-    return {
+    out: Dict[str, Any] = {
         "mode": "win",          # 画面区相对坐标（16:9 基准 1920×1080）
         "src": src,             # fixed = 内置写死；manual = 用户手动框选
         "rx": rx,
@@ -130,6 +135,9 @@ def box_to_ratio(
         "rw": rw,
         "rh": rh,
     }
+    if alt43:
+        out["alt43"] = dict(alt43)
+    return out
 
 
 # 第一个道具的价格（比例形式，程序里默认就用它）
@@ -621,11 +629,14 @@ def looks_like_listing(text: str) -> bool:
 # `我的摊位9/16` 置信均 1.000、单次 10~20ms。
 # 与 PRICE_FIRST_ITEM_BOX 同样**写死**、同样走客户区比例：窗口移动或等比
 # 缩放由 from_ratio() 还原，不做任何运行时定位。
-STALL_COUNT_BOX = (450, 360, 640, 408)          # ① 摆摊界面板标题行
-STALL_COUNT_DIALOG_BOX = (496, 236, 700, 292)   # ② 上架弹窗左上角徽标
-
-STALL_COUNT: Dict[str, Any] = box_to_ratio(STALL_COUNT_BOX)
-STALL_COUNT_DIALOG: Dict[str, Any] = box_to_ratio(STALL_COUNT_DIALOG_BOX)
+STALL_COUNT_BOX = (450, 360, 640, 408)          # ① 16:9 摆摊界面板标题行
+STALL_COUNT_DIALOG_BOX = (496, 236, 700, 292)   # ② 16:9 上架弹窗左上角徽标
+# 4:3 实拍（2026-12-17 用户 1536×1209，标签栏 57）标定：两框 OCR 均读出
+# 「我的摊位1/8」置信 1.0；由 lister_geom 的 4:3 基准（1536×1152）换算成比例。
+STALL_COUNT = box_to_ratio(
+    STALL_COUNT_BOX, alt43=lister_geom.content_region("4:3", "stall_panel"))
+STALL_COUNT_DIALOG = box_to_ratio(
+    STALL_COUNT_DIALOG_BOX, alt43=lister_geom.content_region("4:3", "stall_dialog"))
 
 
 def stall_count_region() -> Dict[str, Any]:
@@ -793,7 +804,7 @@ def scene_view(client: Rect) -> Optional[Rect]:
     现在走 `scene_geom.detect_scene`：按 16:9 / 4:3 / 9:16 反解标签栏高度，
     16:9 带标签栏（1920×1136 → 画面 1920×1080）与不带标签栏（1920×1080）
     都能得到正确的画面区；右侧聊天面板撑宽客户区时由 fallback 估算。
-    4:3 / 9:16 也能返回画面区，但摆符坐标只标定过 16:9（见 `from_ratio`）。
+    4:3 / 9:16 也能返回画面区；摆符已标定 16:9 与 4:3，9:16 未标定（见 `from_ratio`）。
     """
     scene = scene_geom.detect_scene(client)
     return scene.rect if scene else None
@@ -809,21 +820,27 @@ def from_ratio(region: Dict[str, Any], client: Rect) -> Optional[Rect]:
     """画面区比例 → 屏幕**物理像素**矩形。client 来自 GetClientRect/ClientToScreen。
 
     x、y 都按检测出的画面区（去掉标签栏后的内容区）还原：
-    16:9 带/不带标签栏、以及侧边聊天面板都映射到同一套 1920×1080 基准坐标。
-    4:3 / 9:16 **没有标定**，返回 None（调用方必须放弃抓图与点击，不许硬套）。
+    16:9 用 region 本身的 `rx/ry/rw/rh`（带/不带标签栏、侧边聊天面板都映射到
+    1920×1080 基准）；4:3 用 `region["alt43"]`（独立标定的 1536×1152 基准）。
+    4:3 没给 alt43 或 9:16 等未标定比例 → 返回 None（调用方必须放弃抓图与点击）。
     """
+    scene = scene_geom.detect_scene(client)
+    if scene is None or not scene_geom.supports_lister(scene):
+        return None
+    src = region
+    if scene.mode == "4:3":
+        src = region.get("alt43") or {}
+        if not src:
+            return None
     try:
-        rx = float(region["rx"])
-        ry = float(region["ry"])
-        rw = float(region["rw"])
-        rh = float(region["rh"])
+        rx = float(src["rx"])
+        ry = float(src["ry"])
+        rw = float(src["rw"])
+        rh = float(src["rh"])
     except (KeyError, TypeError, ValueError):
         return None
     if not (-1.0 <= rx <= 2.0 and -1.0 <= ry <= 2.0):
         return None                      # 明显坏数据别拿去截屏
-    scene = scene_geom.detect_scene(client)
-    if scene is None or not scene_geom.supports_lister(scene):
-        return None
     sx0, sy0, sx1, sy1 = scene.rect
     sw = float(sx1 - sx0)
     sh = float(sy1 - sy0)

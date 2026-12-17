@@ -47,9 +47,10 @@ def chk(name, actual, expect):
 
 app = QApplication.instance() or QApplication(sys.argv)
 
-print("\n== 画面区几何（16:9 带/不带标签栏；4:3 拦截）==")
+print("\n== 画面区几何（16:9 / 4:3；带/不带标签栏）==")
 import auto_region  # noqa: E402
 import charm_auto  # noqa: E402
+import lister_geom  # noqa: E402
 import macro as _macro_mod  # noqa: E402
 import scene_geom  # noqa: E402
 import tab_guard  # noqa: E402
@@ -58,33 +59,51 @@ _s_tab = scene_geom.detect_scene((0, 0, 1920, 1136))
 _s_notab = scene_geom.detect_scene((0, 0, 1920, 1080))
 _s_43 = scene_geom.detect_scene((0, 0, 1595, 1196))
 _s_43tab = scene_geom.detect_scene((0, 0, 1536, 1209))
+_s_916 = scene_geom.detect_scene((0, 0, 720, 1280))
 chk("16:9 带标签栏 → tab=56 / 画面 1080", (_s_tab.mode, _s_tab.tab_px, _s_tab.height), ("16:9", 56, 1080))
 chk("16:9 不带标签栏 → tab=0 / 画面 1080", (_s_notab.mode, _s_notab.tab_px, _s_notab.height), ("16:9", 0, 1080))
 chk("16:9 两种形态都支持", (scene_geom.supports_lister(_s_tab), scene_geom.supports_lister(_s_notab)), (True, True))
-chk("4:3 裸窗识别成 4:3 且被拦截", (_s_43.mode, _s_43.tab_px, scene_geom.supports_lister(_s_43)), ("4:3", 0, False))
-chk("4:3 带标签栏识别成 4:3/tab57", (_s_43tab.mode, _s_43tab.tab_px), ("4:3", 57))
+chk("4:3 裸窗识别成 4:3 且支持", (_s_43.mode, _s_43.tab_px, scene_geom.supports_lister(_s_43)), ("4:3", 0, True))
+chk("4:3 带标签栏识别成 4:3/tab57", (_s_43tab.mode, _s_43tab.tab_px, scene_geom.supports_lister(_s_43tab)), ("4:3", 57, True))
+chk("9:16 仍不支持", (_s_916.mode, scene_geom.supports_lister(_s_916)), ("9:16", False))
 chk("侧边聊天面板（16:9 锚左 + 面板）", scene_geom.detect_scene((0, 0, 2525, 1124)).panel, True)
 
-_grid = auto_region.box_to_ratio(charm_auto.GRID_BOX)
+_grid = charm_auto.grid_region()
 chk("16:9 标签栏 1920×1136：原坐标逐像素不变",
     auto_region.from_ratio(_grid, (0, 0, 1920, 1136)), (1072, 355, 1462, 841))
 chk("16:9 非标签栏 1920×1080：上移 56px",
     auto_region.from_ratio(_grid, (0, 0, 1920, 1080)), (1072, 299, 1462, 785))
 chk("16:9 标签栏 1959×1159：等比到画面区",
     auto_region.from_ratio(_grid, (0, 0, 1959, 1159)), (1094, 362, 1492, 858))
-chk("4:3 不给抓图矩形（拒绝）", auto_region.from_ratio(_grid, (0, 0, 1595, 1196)), None)
+chk("4:3 摆摊格框（1536×1209 实拍标定）",
+    auto_region.from_ratio(_grid, (0, 0, 1536, 1209)), (913, 347, 1393, 947))
+chk("4:3 裸窗 1595×1196 按画面区缩放",
+    auto_region.from_ratio(_grid, (0, 0, 1595, 1196)), (948, 301, 1447, 924))
 
 _stall = auto_region.stall_count_region()
 chk("摊位计数框 标签栏基线不变",
     auto_region.from_ratio(_stall, (0, 0, 1920, 1136)), (450, 360, 640, 408))
 chk("摊位计数框 非标签栏上移 56px",
     auto_region.from_ratio(_stall, (0, 0, 1920, 1080)), (450, 304, 640, 352))
+chk("4:3 摊位计数框（面板标题）",
+    auto_region.from_ratio(_stall, (0, 0, 1536, 1209)), (130, 335, 330, 385))
+chk("4:3 摊位计数框（上架弹窗徽标）",
+    auto_region.from_ratio(auto_region.stall_count_dialog_region(), (0, 0, 1536, 1209)),
+    (210, 178, 450, 248))
 
 chk("页签落点 16:9 标签栏不变", tab_guard.point_of("道具", (0, 0, 1920, 1136)), (1135, 897))
 chk("页签落点 16:9 非标签栏上移", tab_guard.point_of("道具", (0, 0, 1920, 1080)), (1135, 841))
 chk("页签取样块 16:9 标签栏不变", tab_guard.swatch_of("道具", (0, 0, 1920, 1136)), (1120, 865, 1151, 883))
 chk("页签取样块 非标签栏上移 56", tab_guard.swatch_of("道具", (0, 0, 1920, 1080)), (1120, 809, 1151, 827))
-chk("4:3 页签落点拒绝", tab_guard.point_of("道具", (0, 0, 1595, 1196)), None)
+chk("4:3 页签落点 道具/召唤灵/外观",
+    (tab_guard.point_of("道具", (0, 0, 1536, 1209)),
+     tab_guard.point_of("召唤灵", (0, 0, 1536, 1209)),
+     tab_guard.point_of("外观", (0, 0, 1536, 1209))),
+    ((987, 1006), (1152, 1006), (1317, 1006)))
+chk("4:3 页签取样块（纯填充处）",
+    tab_guard.swatch_of("道具", (0, 0, 1536, 1209)), (975, 976, 999, 992))
+chk("4:3 裸窗页签落点按画面区缩放",
+    tab_guard.point_of("道具", (0, 0, 1595, 1196)), (1025, 985))
 
 _ev = [{"t": 0, "button": "left", "rx": 300, "ry": 400, "x": 0, "y": 0}]
 _out, _sc = _macro_mod.relocate_events(_ev, (100, 100, 2020, 1236), (100, 100, 2020, 1180))
@@ -96,17 +115,66 @@ _out3, _sc3 = _macro_mod.relocate_events(_ev, (0, 0, 1920, 1136), (0, 0, 1280, 7
 chk("宏 换分辨率：按画面区等比缩放", (_out3[0]["x"], _out3[0]["y"], _sc3), (200, 229, True))
 _out4, _sc4 = _macro_mod.relocate_events(_ev, (0, 0, 1920, 1136), (50, 60, 1970, 1196))
 chk("宏 同尺寸只平移（原坐标精度不变）", (_out4[0]["x"], _out4[0]["y"], _sc4), (350, 460, False))
+_ev43 = [{"t": 0, "button": "left", "rx": 987, "ry": 407, "x": 0, "y": 0}]
+_out5, _sc5 = _macro_mod.relocate_events(_ev43, (0, 0, 1536, 1209), (0, 0, 1536, 1209))
+chk("宏 4:3 同尺寸原样", (_out5[0]["x"], _out5[0]["y"], _sc5), (987, 407, False))
+_out6, _sc6 = _macro_mod.relocate_events(_ev43, (0, 0, 1536, 1209), (0, 0, 1595, 1252))
+chk("宏 4:3 换尺寸按画面区缩放", (_out6[0]["x"], _out6[0]["y"], _sc6), (1025, 419, True))
+chk("4:3 格中心 (1-1)/(5-4)",
+    (lister_geom.slot_center("4:3", 1, 1), lister_geom.slot_center("4:3", 5, 4)),
+    ((973.0, 350.0), (1333.0, 830.0)))
+
+_orig_find = _macro_mod.find_target_window
+try:
+    _t169 = {"exe": "mytabctrl_x64r.exe", "cls": "c", "title": "t",
+             "client": [598, 0, 2557, 1159]}
+    _evs169 = [
+        {"t": 805, "button": "left", "rx": 1146, "ry": 427, "x": 0, "y": 0},
+        {"t": 1787, "button": "left", "rx": 1315, "ry": 880, "x": 0, "y": 0},
+    ]
+    _macro_mod.find_target_window = lambda t: {"hwnd": 1, "client": (0, 0, 1536, 1209)}
+    _ce, _cnote = _macro_mod.resolve_events_for_replay(_evs169, _t169, slot_name="1-1")
+    chk("跨比例 16:9 宏 → 4:3：格中心 + 上架按钮",
+        [(e["x"], e["y"]) for e in _ce], [(973, 407), (1180, 982)])
+    chk("跨比例换算保留原时间间隔", [e["t"] for e in _ce], [805, 1787])
+    chk("跨比例换算有提示", "4:3" in _cnote, True)
+    _raised = False
+    try:
+        _macro_mod.resolve_events_for_replay(_evs169, _t169, slot_name="非标准名")
+    except _macro_mod.CrossModeError:
+        _raised = True
+    chk("跨比例 + 非标准两击宏 → 拒绝（CrossModeError）", _raised, True)
+    _t43 = {"exe": "mytabctrl_x64r.exe", "cls": "c", "title": "t",
+            "client": [0, 0, 1536, 1209]}
+    _evs43 = [
+        {"t": 500, "button": "left", "rx": 973, "ry": 407, "x": 0, "y": 0},
+        {"t": 1500, "button": "left", "rx": 1180, "ry": 982, "x": 0, "y": 0},
+    ]
+    _macro_mod.find_target_window = lambda t: {"hwnd": 1, "client": (0, 0, 1920, 1136)}
+    _ce2, _ = _macro_mod.resolve_events_for_replay(_evs43, _t43, slot_name="4-4")
+    chk("跨比例 4:3 宏 → 16:9：格中心 + 上架按钮",
+        [(e["x"], e["y"]) for e in _ce2], [(1411, 694), (1288, 873)])
+    _macro_mod.find_target_window = lambda t: {"hwnd": 1, "client": (0, 0, 1536, 1209)}
+    _ce3, _n3 = _macro_mod.resolve_events_for_replay(_evs43, _t43, slot_name="4-4")
+    chk("同比例 4:3 回放原样（精确到像素）",
+        [(e["x"], e["y"]) for e in _ce3], [(973, 407), (1180, 982)])
+finally:
+    _macro_mod.find_target_window = _orig_find
 
 _orig_resolve = mp_global.game_focus.resolve_hwnd
 _orig_rect = mp_global.client_rect_screen
 try:
     mp_global.game_focus.resolve_hwnd = lambda target=None: 123
+    mp_global.client_rect_screen = lambda hwnd: (0, 0, 1536, 1209)
+    chk("4:3 带标签栏窗口：允许", mp_global.lister_scene_problem(None), "")
     mp_global.client_rect_screen = lambda hwnd: (0, 0, 1595, 1196)
-    chk("4:3 窗口：摆符给出拒绝说明", "4:3" in mp_global.lister_scene_problem(None), True)
+    chk("4:3 裸窗窗口：允许", mp_global.lister_scene_problem(None), "")
     mp_global.client_rect_screen = lambda hwnd: (0, 0, 1920, 1080)
     chk("16:9 非标签栏窗口：允许", mp_global.lister_scene_problem(None), "")
     mp_global.client_rect_screen = lambda hwnd: (0, 0, 1920, 1136)
     chk("16:9 标签栏窗口：允许", mp_global.lister_scene_problem(None), "")
+    mp_global.client_rect_screen = lambda hwnd: (0, 0, 720, 1280)
+    chk("9:16 窗口：给出拒绝说明", "9:16" in mp_global.lister_scene_problem(None), True)
     mp_global.game_focus.resolve_hwnd = lambda target=None: 0
     chk("找不到窗口：交给原流程不拦", mp_global.lister_scene_problem(None), "")
 finally:

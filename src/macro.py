@@ -961,8 +961,10 @@ def relocate_events(
         不带标签栏（1920×1080）互相切换都能对上；侧边聊天面板撑宽客户区时
         仍按画面区宽度缩，不会整体右移；
       * 画面区尺寸没变（±2px）→ 只做平移，精度 1:1；
-      * 变了 → 横纵都按画面区比例缩放；两边都是 16:9 带标签栏时与旧口径等价。
-    没有 rx/ry 的事件（旧宏）原样返回；4:3 / 9:16 未标定，原样返回（调用方须拦截）。
+      * 变了 → 横纵都按画面区比例缩放；两边同为 16:9 或同为 4:3 时等价于
+        该比例基准的坐标换算（16:9 带标签栏与旧口径逐像素一致）。
+    没有 rx/ry 的事件（旧宏）原样返回；**跨比例**（16:9 ↔ 4:3）不能等比套用
+    （见 lister_geom：格距 96→120），原样返回 False 由上层合成/拦截。
     """
     import scene_geom
 
@@ -973,6 +975,7 @@ def relocate_events(
         or cs is None
         or not scene_geom.supports_lister(rs)
         or not scene_geom.supports_lister(cs)
+        or rs.mode != cs.mode
     ):
         return [dict(e) for e in (events or ())], False
 
@@ -1002,13 +1005,23 @@ def relocate_events(
     return out, (not same_size)
 
 
+class CrossModeError(Exception):
+    """跨画面比例回放一个无法安全换算的宏（不是标准「行-列」两击宏）。"""
+
+
 def resolve_events_for_replay(
-    events: List[Dict[str, Any]], target: Optional[Dict[str, Any]]
+    events: List[Dict[str, Any]],
+    target: Optional[Dict[str, Any]],
+    slot_name: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], str]:
     """回放前把事件坐标对到「目标窗口现在的位置」，返回 (事件, 提示文案)。
 
-    提示文案为空表示无需提醒。任何一步拿不到可靠信息都**退回原绝对坐标**
-    并给出说明——宁可让用户知道「这次可能不准」，也不要静默错位。
+    - 同比例（同为 16:9 或同为 4:3）：按画面区比例平移/缩放（`relocate_events`）；
+    - 跨比例且是标准「行-列」两击宏（`slot_name` 如 `4-4`）：不缩放旧坐标，
+      而是按当前比例的标定（格中心 → 上架按钮中心）重新合成两次点击；
+    - 跨比例但不是标准两击宏：抛 `CrossModeError`，由页面明确拒绝开摆
+      （绝不把 16:9 的坐标直接点到 4:3 界面上）。
+    找不到窗口/旧宏缺窗口信息时退回原绝对坐标并给出说明。
     """
     if not events:
         return [], ""
@@ -1021,6 +1034,19 @@ def resolve_events_for_replay(
 
     found = find_target_window(target)
     if not found or not found.get("client"):
+        # 指纹对不上（换号 / 游戏更新改了窗口类）：退回自动认游戏窗口再试一次。
+        # 摆符的预置宏按「格子名 + 当前画面比例」换算，只要认出当前游戏窗口就能算对。
+        try:
+            import charm_auto
+
+            fp = charm_auto.auto_game_target()
+            if fp:
+                found = find_target_window(fp)
+        except Exception:                        # noqa: BLE001
+            found = None
+    if not found or not found.get("client"):
+        if slot_name and parse_position(slot_name):
+            raise CrossModeError("没找到游戏窗口，无法按当前窗口换算这一格的点击位置")
         return (
             [dict(e) for e in events],
             "未找到录制时的窗口（%s），按原始屏幕坐标回放，可能错位"
@@ -1032,8 +1058,25 @@ def resolve_events_for_replay(
     if not scene_geom.supports_lister(cur_scene):
         return (
             [dict(e) for e in events],
-            "当前窗口画面不是 16:9（%s 暂未标定），按原始坐标回放可能错位"
-            % ("4:3" if cur_scene and cur_scene.mode == "4:3" else "未知比例"),
+            "当前窗口画面比例未标定（%s），按原始坐标回放可能错位"
+            % (cur_scene.mode if cur_scene else "未知比例"),
+        )
+    rec_scene = scene_geom.detect_scene(target.get("client"))
+    if (
+        rec_scene is not None
+        and scene_geom.supports_lister(rec_scene)
+        and rec_scene.mode != cur_scene.mode
+    ):
+        pos = parse_position(slot_name) if slot_name else None
+        if pos and len(events) == 2:
+            import lister_geom
+
+            out = lister_geom.synth_slot_events(events, pos, cur_scene)
+            return out, "已按 %s 布局换算这一格（格中心 + 上架按钮）" % cur_scene.mode
+        raise CrossModeError(
+            "这一格不是标准两击宏（录制于 %s 窗口），当前是 %s 窗口，"
+            "请右键这一格「重新录制」后再摆"
+            % (rec_scene.mode, cur_scene.mode)
         )
     out, scaled = relocate_events(events, target["client"], found["client"])
     if scaled:
