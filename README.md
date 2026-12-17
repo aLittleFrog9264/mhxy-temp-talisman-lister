@@ -61,7 +61,7 @@
 ## 三、下载与安装
 
 1. 打开 [Releases](https://github.com/aLittleFrog9264/mhxy-temp-talisman-lister/releases/latest)，
-   下载 `摆符助手-v1.0.0-win64.zip`。
+   下载 `CharmToolbox-v1.0.0-win64.zip`。
 2. 解压到任意目录（**不要**把 exe 单独拖出文件夹，`_internal` 必须和 exe 在一起）。
 3. 双击 `摆符助手.exe`，或先双击 `启动.bat` 自检后用其启动。
 4. 首次启动会弹出 UAC 请求管理员权限：**游戏客户端以管理员运行，本工具也必须同级**，
@@ -183,7 +183,7 @@ python src\main.py
 :: 离屏回归（64 项：配置/盘面/倍速/存储/主题/画面区几何/宏坐标换算/页面接线/设置）
 python tools\test_smoke.py
 
-:: 一键打包（生成 dist\摆符助手\ 与 摆符助手-v1.0.0-win64.zip）
+:: 一键打包（生成 dist\摆符助手\ 与 CharmToolbox-v1.0.0-win64.zip）
 build.bat
 ```
 

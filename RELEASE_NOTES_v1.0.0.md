@@ -7,7 +7,7 @@
 
 | 文件 | 说明 | SHA256 |
 |---|---|---|
-| `摆符助手-v1.0.0-win64.zip` | Windows 10/11 x64 绿色版（约 105MB，解压后约 241MB） | `24f49a011688657ff3f0f646a23a1883e6b8c65dffd4b5441abeccecfc8e4c9a` |
+| `CharmToolbox-v1.0.0-win64.zip` | Windows 10/11 x64 绿色版（约 105MB，解压后约 241MB） | `0fc621d71814a506231e1baa452c1665b5161f9f352979b07894b92b01f94d48` |
 
 1. 下载并解压到任意目录（`_internal` 必须与 `摆符助手.exe` 同目录）。
 2. 双击 `摆符助手.exe`（或 `启动.bat`）。
