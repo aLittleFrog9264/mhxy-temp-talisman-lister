@@ -1,0 +1,11 @@
+# 运行期依赖（与「开心的工具箱」同版本，已在 Python 3.13 下验证）
+PySide6>=6.8
+# 钉在 1.20.x：1.31 的扩展模块 import 要 16~18 秒（1.20.1 只要 0.3 秒）
+onnxruntime==1.20.1
+numpy>=1.26
+opencv-python-headless>=4.10
+pyclipper>=1.3.0
+pynput>=1.7.7
+
+# 仅打包时需要
+pyinstaller>=6.10

@@ -1,0 +1,23 @@
+# 构建产物
+build/
+dist/
+*.spec.bak
+*.zip
+
+# 运行期数据（不在仓库里跟踪；macros 预置宏要提交）
+logs/
+config.json
+charm_icons/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
