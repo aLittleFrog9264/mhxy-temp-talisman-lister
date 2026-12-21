@@ -269,5 +269,144 @@ with tempfile.TemporaryDirectory() as td:
     chk("停止热键写回", out.get("macro_hotkey_stop"), "f12")
     chk("游戏窗口默认自动", out.get("game_window"), None)
 
+print("\n== 摆符高亮：聚焦时重新识别（2026-12-21）==")
+from PySide6.QtCore import QCoreApplication, QEvent  # noqa: E402
+
+# 场景守卫与真实桌面解耦：本段只测「聚焦 → 认一次 / 补认」这套逻辑
+_orig_scene_problem = mp_global.lister_scene_problem
+_orig_scan_grid = charm_auto.scan_grid
+mp_global.lister_scene_problem = lambda target: ""
+
+with tempfile.TemporaryDirectory() as td:
+    win2 = MainWindow(theme="light")
+    mp2 = MacroPage(MacroStore(Path(td)), {"record": "ctrl+r", "play": "ctrl+p",
+                                            "stop": "f11"})
+    win2.set_page(mp2)
+    win2.show()
+    chk("高亮机制还在", (hasattr(mp2, "_probe_target"), hasattr(mp2, "_set_hint_cell")),
+        (True, True))
+    chk("聚焦识别入口 probe_on_focus 在", hasattr(mp2, "probe_on_focus"), True)
+    chk("不再有 900ms 周期重扫定时器", hasattr(mp2, "_probe_timer"), False)
+    chk("补认是单发定时器 + 有上限",
+        (mp2._probe_retry_timer.isSingleShot(), mp_global.PROBE_RETRY_MAX),
+        (True, 15))
+
+    # 窗口回到前台 → window_activated 信号
+    _act = []
+    win2.window_activated.connect(lambda: _act.append(1))
+    QCoreApplication.sendEvent(win2, QEvent(QEvent.WindowActivate))
+    chk("主窗口回到前台 → window_activated", len(_act), 1)
+
+    # 可见时的聚焦：认一次；同一瞬间连发的重复事件合并
+    calls = []
+    real_target = mp2._probe_target
+    mp2._probe_target = lambda reason="": calls.append(reason)
+    mp2.probe_on_focus("show_main")
+    mp2.probe_on_focus("activate")
+    chk("聚焦时识别一次（重复事件合并）", calls, ["show_main"])
+    mp2._probe_last_at = 0.0
+    mp2.probe_on_focus("activate")
+    chk("隔一会儿再聚焦会重新识别", calls, ["show_main", "activate"])
+    mp2._probe_last_at = 0.0
+    mp2.set_game_window({"exe": "game.exe", "cls": "c", "title": "t"})
+    chk("换游戏窗口也走同一入口", calls[-1], "game_window")
+    mp2._probe_target = real_target
+
+    # 窗口暂时拿不到：排单发补认，拿到帧就停
+    class _FakeScanner:
+        def __init__(self):
+            self.frame = None
+            self.calls = 0
+
+        def set_target(self, t):
+            pass
+
+        def resolve(self):
+            return True
+
+        def grab_grid(self):
+            self.calls += 1
+            return self.frame
+
+    class _FakeScan:
+        cells = 1
+        charm = 1
+        vetoed = 0
+        top = 0.9
+        scores = {(0, 0): 0.9}
+        candidates = [(0, 0)]
+
+        def pick(self):
+            return (0, 0)
+
+    fake = _FakeScanner()
+    _icon_dir = Path(td) / "icons"
+    _icon_dir.mkdir(exist_ok=True)
+    mp2._probe_scanner = fake
+    mp2._game_target = {"exe": "game.exe", "cls": "c", "title": "t"}
+    mp2._book = charm_auto.IconBook(_icon_dir)
+    mp2._book.load()
+    mp2._probe_last_at = 0.0
+    mp2.probe_on_focus("show")
+    chk("拿不到画面：先清掉旧高亮", mp2._hint_cell, None)
+    chk("拿不到画面：补认定时器已排上", mp2._probe_retry_timer.isActive(), True)
+    fake.frame = object()
+    charm_auto.scan_grid = lambda frame, book=None: _FakeScan()
+    mp2._probe_retry_tick()
+    chk("补认拿到帧：点亮 1-1", mp2._hint_cell, "1-1")
+    chk("补认成功：计时器停掉、计数清零",
+        (mp2._probe_retry_timer.isActive(), mp2._probe_retries), (False, 0))
+    chk("补认真的抓了第二帧", fake.calls, 2)
+
+    # 抓到帧但没认出临时符（空扫描）也不补认 —— 那不是窗口问题
+    class _EmptyScan(_FakeScan):
+        cells = 0
+        charm = 0
+        top = 0.0
+        scores = {}
+        candidates = []
+
+        def pick(self):
+            return None
+
+    charm_auto.scan_grid = lambda frame, book=None: _EmptyScan()
+    mp2._probe_last_at = 0.0
+    mp2.probe_on_focus("show")
+    chk("抓到帧但没符：不排补认",
+        (mp2._hint_cell, mp2._probe_retries, mp2._probe_retry_timer.isActive()),
+        (None, 0, False))
+
+    # 一直拿不到窗口：补认有上限，不会变成无限周期重扫
+    fake.frame = None
+    mp2._probe_last_at = 0.0
+    mp2.probe_on_focus("show")
+    base_calls = fake.calls
+    for _ in range(40):
+        if not mp2._probe_retry_timer.isActive():
+            break
+        mp2._probe_retry_timer.stop()   # 模拟单发到点（触发后自己失活）
+        mp2._probe_retry_tick()
+    chk("补认封顶（不是无限重扫）",
+        (mp2._probe_retries, mp2._probe_retry_timer.isActive()),
+        (mp_global.PROBE_RETRY_MAX, False))
+    chk("封顶补认次数 = PROBE_RETRY_MAX", fake.calls - base_calls,
+        mp_global.PROBE_RETRY_MAX)
+
+    # 画面比例不支持（场景守卫）→ 直接说明原因，不补认、不点亮
+    mp_global.lister_scene_problem = lambda target: "当前游戏窗口是 9:16 画面：暂不支持"
+    mp2._probe_last_at = 0.0
+    mp2._probe_retries = 0
+    mp2.probe_on_focus("show")
+    chk("不支持的画面比例：不点亮、不补认",
+        (mp2._hint_cell, mp2._probe_retries, mp2._probe_retry_timer.isActive()),
+        (None, 0, False))
+
+    mp2.shutdown()
+    win2._force_close = True
+    win2.close()
+
+mp_global.lister_scene_problem = _orig_scene_problem
+charm_auto.scan_grid = _orig_scan_grid
+
 print(f"\n结果：{_ok}/{_total} 通过")
 sys.exit(0 if _ok == _total else 1)

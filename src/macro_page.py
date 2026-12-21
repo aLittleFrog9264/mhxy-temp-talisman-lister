@@ -83,6 +83,18 @@ from ocr_proxy import RemoteOcrEngine
 SLOT_W = 146
 SLOT_H = 62
 
+# ---- 摆符高亮：聚焦时识别一次（2026-12-21 与「开心的工具箱」同步修 bug）----
+# 进窗口 / 窗口回到前台后稍等一点再抓图，让页面与布局先稳定。
+PROBE_DELAY_MS = 150
+# 同一次聚焦往往连发多个事件（Show + WindowActivate + 托盘恢复），
+# 这么短时间内的重复触发只认一次，避免连抓几帧、日志刷屏。
+PROBE_COALESCE_S = 0.30
+# 游戏窗口**暂时**拿不到（还没开、刚最小化、正在切窗口）时的补认节拍与上限。
+# 只补认「抓不到窗口」这一种瞬时失败；一旦抓到帧（不管有没有认出临时符）就停，
+# 不是 900ms 周期重扫，摆完也不自动重认（那两处是 2026-12-14 用户否掉的「瞎循环」）。
+PROBE_RETRY_MS = 400
+PROBE_RETRY_MAX = 15
+
 # 「一直在点但摊位数一直没涨」多久写一句提醒（**不停手**）。
 # 2026-12-12 22:19 教训：`我的摊位 N/M` 刷新很懒（一次上架要 280~430ms 才涨，
 # 面板被弹窗盖着时更久），按「多久没涨」硬停会把正常的一趟砍掉——那次就停在 5/8。
@@ -288,7 +300,9 @@ class MacroPage(QWidget):
         self.recorder = ClickRecorder()
         self._player: Optional[MacroPlayer] = None
         # ---- 高亮提示（2026-12-10 用户方案：不自动点击，只「认出该点哪一格」；
-        #      2026-12-14 用户「只保留高亮」= 进本页认一次，不再定时重扫）
+        #      2026-12-14 用户「只保留高亮」= 去掉周期重扫；
+        #      2026-12-21 同步「每次聚焦到本工具窗口都识别」：聚焦时认一次 +
+        #      窗口暂时拿不到时短暂补认，仍不做周期重扫、摆完不自动重认）
         # 游戏窗口统一由「设置 · 通用」给出；本页只负责按它抓图、认道具格。
         self._game_target: Optional[Dict[str, Any]] = (
             dict(game_window) if game_window else None
@@ -302,6 +316,12 @@ class MacroPage(QWidget):
         self._probe_busy = False
         # 最近一次识别写进状态栏的文案（去抖：只在变了的时候写）
         self._probe_msg = ""
+        # 「窗口暂时拿不到」的补认计数 + 单发定时器（不是周期重扫）
+        self._probe_retries = 0
+        self._probe_last_at = 0.0
+        self._probe_retry_timer = QTimer(self)
+        self._probe_retry_timer.setSingleShot(True)
+        self._probe_retry_timer.timeout.connect(self._probe_retry_tick)
         self._poll = QTimer(self)
         self._poll.setInterval(200)
         self._poll.timeout.connect(self._poll_record)
@@ -419,8 +439,8 @@ class MacroPage(QWidget):
             "%d 行 × %d 列，一格一个位置（「4-4」= 第 4 行第 4 列）。"
             "没录过的格子点一下就开录，再点一次结束；录过的点一下就一直摆。"
             "要重录：右键格子 →「重新录制」。"
-            "进本页会认出「现在该摆哪一格」并点亮它（只认这一次；"
-            "游戏窗口被挡住也认得出）。"
+            "每次打开窗口、窗口回到前台都会重新认出「现在该摆哪一格」"
+            "并点亮它（游戏窗口被挡住也认得出）。"
             "支持 16:9 与 4:3 画面（带 / 不带多开标签栏均可）；"
             "其它比例暂未标定，遇到会自动停手不乱点。"
             % (POSITION_ROWS, POSITION_COLS)
@@ -437,8 +457,8 @@ class MacroPage(QWidget):
         head.addStretch(1)
 
         # 2026-12-10 用户：「把重新识别按钮删掉」——识别自动跑，页头只留说明文字。
-        # 2026-12-14 用户：「只保留高亮」——只剩「进本页认一次」这一个时机
-        # （换游戏窗口时 `set_game_window` 再认一次），不再定时重扫、摆完也不再重认。
+        # 2026-12-21：每次聚焦到本工具窗口（打开 / 回到前台 / 从最小化恢复 /
+        # 托盘恢复）都自动认一次（`probe_on_focus`），仍然没有周期重扫、摆完不重认。
         hero_lay.addLayout(head, 1)
 
         root.addWidget(hero)
@@ -673,7 +693,7 @@ class MacroPage(QWidget):
         else:
             self.lbl_others.setText("")
 
-    # ------------------------------------------------ 高亮提示（认出该摆哪一格，只认一次）
+    # ------------------------------------------------ 高亮提示（认出该摆哪一格，聚焦时认一次）
     #
     # 2026-12-10 用户弃用「自动点击摆符」方案，改成：「像 OBS 那样窗口捕捉，游戏
     # 不在前台也照样看；点到摆符页就认出第一个可摆的临时符，把工具里对应的格子
@@ -688,7 +708,7 @@ class MacroPage(QWidget):
             self._probe_scanner.set_target(self._game_target)
         self._clear_hint()
         if self.isVisible():
-            self._probe_target()
+            self.probe_on_focus("game_window")
 
     def _scanner(self) -> charm_auto.CharmScanner:
         if self._probe_scanner is None:
@@ -708,10 +728,57 @@ class MacroPage(QWidget):
 
     def showEvent(self, event) -> None:           # noqa: N802 - Qt 约定
         super().showEvent(event)
-        # 进本页认**一次**，点亮该摆的那一格就完事（2026-12-14 用户：「只保留高亮」）。
-        # 不再挂 900ms 定时器、也不在摆完后自动重认 —— 那两处会让高亮自己挪格子，
-        # 看着像「瞎循环」（用户原话：「我这里点到了 4-2 结果再瞎循环」）。
-        QTimer.singleShot(150, self._probe_target)
+        # 启动时窗口显示 / 从托盘恢复 → 认一次并点亮该摆的那一格。
+        # 不挂周期定时器：摆完不自动重认，列表前移后高亮过期由人眼看、按 F11 停。
+        QTimer.singleShot(PROBE_DELAY_MS, self._probe_on_show)
+
+    def hideEvent(self, event) -> None:           # noqa: N802 - Qt 约定
+        super().hideEvent(event)
+        # 托底到托盘：停掉还没跑完的「窗口暂时拿不到」补认（它不是周期重扫）。
+        self._probe_retry_timer.stop()
+        self._probe_retries = 0
+        self._probe_last_at = 0.0     # 再显示时一定重新识别，不被上一次聚焦的去抖挡住
+
+    def _probe_on_show(self) -> None:
+        """showEvent 的延时回调（走统一入口，保证显示状态 / 播放状态都检查）。"""
+        self.probe_on_focus("show")
+
+    def probe_on_focus(self, reason: str = "focus") -> None:
+        """**每次聚焦到本工具窗口**时重新识别一次，并把该摆的格子点亮。
+
+        触发时机（2026-12-21 与「开心的工具箱」同步）：
+          * 打开软件、窗口第一次显示（`showEvent`，即本工具唯一的页面）；
+          * 主窗口重新回到前台 / 从最小化恢复（`MainWindow.window_activated`）；
+          * 托盘「显示主窗口」/ 启动 `show_main()`；
+          * 换了「游戏窗口」（`set_game_window`）。
+
+        仍然**不做** 900ms 周期重扫、摆完也不自动重认 —— 那是 2026-12-14 用户
+        否掉的「瞎循环」。只在「聚焦」这一刻认一次；窗口暂时拿不到（还没启动 /
+        刚最小化）时由单发定时器补认几次，拿到帧立刻停。
+        """
+        if not self.isVisible():
+            return
+        if self._is_playing() or self.recorder.running:
+            return
+        now = time.monotonic()
+        if now - self._probe_last_at < PROBE_COALESCE_S:
+            return                       # 同一次聚焦的重复事件，不重复抓图
+        self._probe_last_at = now
+        self._probe_retry_timer.stop()
+        self._probe_retries = 0
+        self._probe_target(reason=reason)
+
+    def _schedule_probe_retry(self) -> None:
+        """窗口暂时不可用 → 稍后补认一次；有上限，不是周期重扫。"""
+        if self._probe_retries >= PROBE_RETRY_MAX:
+            return
+        self._probe_retries += 1
+        self._probe_retry_timer.start(PROBE_RETRY_MS)
+
+    def _probe_retry_tick(self) -> None:
+        if not self.isVisible() or self._is_playing() or self.recorder.running:
+            return
+        self._probe_target(reason="retry")
 
     def _clear_hint(self) -> None:
         self._set_hint_cell(None)
@@ -728,20 +795,23 @@ class MacroPage(QWidget):
                 btn.style().unpolish(btn)
                 btn.style().polish(btn)
 
-    def _probe_target(self) -> None:
+    def _probe_target(self, reason: str = "") -> None:
         """抓一次游戏画面，认「第一个可摆的临时符」在哪一格，并点亮工具里那一格。
 
         抓图走**窗口捕捉**（`capture.grab_window_client` / PrintWindow），所以游戏
         被别的窗口挡住、主窗口在最前面也照样能认。判据：颜色只说「能不能点」，
         图标只说「像不像临时符」（相对分数线，见 `CHARM_PICK_MIN`），黑册一票否决。
 
-        没有任何手动入口（2026-12-10 用户：「把重新识别按钮删掉」），所以状态栏
-        文案只在**变化时**写一次 —— 既让人看得见，又不会每 900ms 刷一遍。
+        没有任何手动入口（2026-12-10 用户：「把重新识别按钮删掉」）；状态栏文案只在
+        **变化时**写一次。窗口暂时拿不到（游戏还没开 / 刚最小化）时返回前会排一次
+        单发补认（`PROBE_RETRY_MS`，最多 `PROBE_RETRY_MAX` 次），拿到帧就停。
         """
         if self._probe_busy or self._is_playing() or self.recorder.running:
             return
         problem = lister_scene_problem(self._game_target)
         if problem:
+            self._probe_retry_timer.stop()
+            self._probe_retries = 0
             self._clear_hint()
             self._say_probe(problem)
             log("macro probe blocked (scene): %s" % problem)
@@ -752,21 +822,31 @@ class MacroPage(QWidget):
             try:
                 scanner = self._scanner()
             except Exception:                  # noqa: BLE001
+                if not self._probe_retries:
+                    log("macro probe wait window: 没找到可用游戏窗口（%s），稍后补认"
+                        % (reason or "focus"))
                 self._clear_hint()
                 self._say_probe("没找到游戏窗口：先在「设置 · 通用 → 游戏窗口」里选一下")
+                self._schedule_probe_retry()
                 return
             frame = scanner.grab_grid()
             if frame is None:
-                log(
-                    "macro probe grab failed: 窗口捕捉拿不到画面（%s）"
-                    % (capture.window_grab_error() or "多半是被最小化 / 跨权限被拦")
-                )
+                if not self._probe_retries:
+                    log(
+                        "macro probe grab failed: 窗口捕捉拿不到画面（%s）"
+                        % (capture.window_grab_error()
+                           or "多半是被最小化 / 跨权限被拦")
+                    )
                 self._clear_hint()
                 self._say_probe(
                     "抓不到游戏画面：确认游戏没最小化；"
                     "若一直不行，在「设置 · 通用」里重新选一次游戏窗口"
                 )
+                self._schedule_probe_retry()
                 return
+            # 已经拿到游戏帧了：窗口是好的，不再补认（后面认没认出临时符都不补）
+            self._probe_retry_timer.stop()
+            self._probe_retries = 0
             scan = charm_auto.scan_grid(frame, book=self._icon_book())
             cell = scan.pick()
             detail = "，".join(
@@ -792,14 +872,16 @@ class MacroPage(QWidget):
             # **每个候选格连同分数**都写进日志：下次再出现「点亮错了」，一眼能看出
             # 是「那格没进候选（分数不够）」还是「候选顺序不对」。
             log(
-                "macro probe hint: %s（蓝格 %d / 候选 %d / 黑册挡 %d / 最高 %.2f）候选=%s"
-                % (name, scan.cells, scan.charm, scan.vetoed, scan.top, detail or "无")
+                "macro probe hint: %s（蓝格 %d / 候选 %d / 黑册挡 %d / 最高 %.2f）"
+                "候选=%s（触发=%s）"
+                % (name, scan.cells, scan.charm, scan.vetoed, scan.top,
+                   detail or "无", reason or "focus")
             )
         finally:
             self._probe_busy = False
 
     def _say_probe(self, text: str) -> None:
-        """识别相关的状态栏文案：只在内容变了的时候写（定时器每 900ms 一次）。"""
+        """识别相关的状态栏文案：只在内容变了的时候写。"""
         if text == self._probe_msg:
             return
         self._probe_msg = text
@@ -880,6 +962,9 @@ class MacroPage(QWidget):
         if self._is_playing():
             self.lbl_status.setText("正在摆，不能录制")
             return
+        # 录制期间不抓图：停掉可能还在排队的窗口补认
+        self._probe_retry_timer.stop()
+        self._probe_retries = 0
         problem = lister_scene_problem(self._game_target)
         if problem:
             self.lbl_status.setText("不能录制：%s" % problem)
@@ -1049,7 +1134,8 @@ class MacroPage(QWidget):
         2026-11-10 用户口径：「点一下就该一直摆到 8/8 / 16/16」。
         2026-12-10 用户再次明确：「我点击了，怎么只播放一次了？不应该是播放到
         8/8 才停止？」—— 高亮格也只摆「这一格的动作」，循环行为与普通格完全一致。
-        高亮只在进本页时认一次、摆完**不**自动重认（2026-12-14 用户：「只保留高亮」）。
+        高亮在窗口显示 / 重新聚焦时认一次，摆完**不**自动重认（2026-12-14 用户：
+        「只保留高亮」，别把「摆完自动跟随」加回来）。
         """
         if self.recorder.running:
             self.lbl_status.setText("正在录制，先结束录制再播放")
@@ -1057,6 +1143,9 @@ class MacroPage(QWidget):
         if self._is_playing():
             self.lbl_status.setText("已经在摆了（按 F11 可停）")
             return
+        # 要开摆了：停掉还没跑完的「窗口暂时拿不到」补认，别在回放期间抓图
+        self._probe_retry_timer.stop()
+        self._probe_retries = 0
         macro = self.store.load(name)
         if not macro or not macro.get("events"):
             self.lbl_status.setText("「%s」还没有录动作" % name)
@@ -1700,6 +1789,7 @@ class MacroPage(QWidget):
 
     def shutdown(self) -> None:
         """退出前调用：停止录制/回放并注销热键。"""
+        self._probe_retry_timer.stop()
         if self.recorder.running:
             self.recorder.stop()
         self._stall_timer.stop()

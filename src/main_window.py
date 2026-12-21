@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Callable, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -23,6 +23,10 @@ from tray import APP_NAME, APP_VER
 
 class MainWindow(QMainWindow):
     """应用主窗口（摆临时符）。"""
+
+    # 2026-12-21：主窗口重新回到前台 / 从最小化恢复 → 摆符页重新识别并点亮格子。
+    # 最小化再点任务栏恢复不会触发 showEvent，所以必须听窗口级事件。
+    window_activated = Signal()
 
     def __init__(
         self,
@@ -40,6 +44,19 @@ class MainWindow(QMainWindow):
         self._page: Optional[QWidget] = None
         self._build_ui(on_open_settings)
         self.apply_theme(theme)
+
+    def event(self, e) -> bool:
+        """主窗口回到前台 / 从最小化恢复 → 广播 `window_activated`（2026-12-21）。"""
+        res = super().event(e)
+        try:
+            t = e.type()
+            if t == QEvent.WindowActivate:
+                self.window_activated.emit()
+            elif t == QEvent.WindowStateChange and not self.isMinimized():
+                self.window_activated.emit()
+        except Exception:                     # noqa: BLE001
+            pass
+        return res
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self, on_open_settings) -> None:

@@ -10,7 +10,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 APP_NAME = "摆符助手"
-APP_VER = "v1.1.0"
+APP_VER = "v1.1.1"
 
 
 def make_icon(size: int = 64) -> QIcon:

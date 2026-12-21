@@ -149,6 +149,8 @@ class App:
             game_window=self.config.get("game_window") or None,
         )
         self.main_win.set_page(self.macro_page)
+        # 2026-12-21：主窗口回到前台 / 从最小化恢复时重新识别并点亮格子
+        self.main_win.window_activated.connect(self._on_main_activated)
 
         # 全局热键：组合键只向系统注册一次（Ctrl+R / Ctrl+P / F11），按页分发；
         # 停止键额外挂一条备用通道（keyhook + RegisterHotKey），防止钩子被系统摘掉。
@@ -207,6 +209,18 @@ class App:
             self.main_win.activateWindow()
         except Exception as e:  # noqa: BLE001
             log("show_main failed: %s" % e)
+            return
+        # 2026-12-21：打开软件（启动时窗口第一次显示）或从托盘恢复，都重新识别一次
+        # 并点亮格子；窗口没显示时 probe_on_focus 自己会跳过。
+        page = getattr(self, "macro_page", None)
+        if page is not None:
+            page.probe_on_focus("show_main")
+
+    def _on_main_activated(self) -> None:
+        """主窗口回到前台 / 从最小化恢复：重新识别并点亮格子。"""
+        page = getattr(self, "macro_page", None)
+        if page is not None:
+            page.probe_on_focus("activate")
 
     def minimize_main(self) -> None:
         """开始录制 / 回放时把主界面缩到任务栏，别挡住要点的游戏。
