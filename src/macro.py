@@ -965,6 +965,7 @@ def relocate_events(
         该比例基准的坐标换算（16:9 带标签栏与旧口径逐像素一致）。
     没有 rx/ry 的事件（旧宏）原样返回；**跨比例**（16:9 ↔ 4:3）不能等比套用
     （见 lister_geom：格距 96→120），原样返回 False 由上层合成/拦截。
+    2026-12-21 起 4:3 也已标定（摆符）；9:16 等未标定比例仍原样返回。
     """
     import scene_geom
 
@@ -1017,10 +1018,11 @@ def resolve_events_for_replay(
     """回放前把事件坐标对到「目标窗口现在的位置」，返回 (事件, 提示文案)。
 
     - 同比例（同为 16:9 或同为 4:3）：按画面区比例平移/缩放（`relocate_events`）；
-    - 跨比例且是标准「行-列」两击宏（`slot_name` 如 `4-4`）：不缩放旧坐标，
-      而是按当前比例的标定（格中心 → 上架按钮中心）重新合成两次点击；
-    - 跨比例但不是标准两击宏：抛 `CrossModeError`，由页面明确拒绝开摆
-      （绝不把 16:9 的坐标直接点到 4:3 界面上）。
+    - 跨比例且是标准「行-列」两击宏（`slot_name` 如 `4-4`，摆临时符专用）：
+      不缩放旧坐标，而是按当前比例的标定（格中心 → 上架按钮中心）重新合成两次点击；
+    - 跨比例但不是标准两击宏：抛 `CrossModeError`，由摆符页明确拒绝开摆
+      （绝不把 16:9 的坐标直接点到 4:3 界面上）；
+      其它功能（不传 `slot_name`）保持老口径：退回原绝对坐标并给出说明，不抛异常。
     找不到窗口/旧宏缺窗口信息时退回原绝对坐标并给出说明。
     """
     if not events:
@@ -1033,9 +1035,9 @@ def resolve_events_for_replay(
         return [dict(e) for e in events], ""
 
     found = find_target_window(target)
-    if not found or not found.get("client"):
-        # 指纹对不上（换号 / 游戏更新改了窗口类）：退回自动认游戏窗口再试一次。
-        # 摆符的预置宏按「格子名 + 当前画面比例」换算，只要认出当前游戏窗口就能算对。
+    if (not found or not found.get("client")) and slot_name:
+        # 摆符：指纹对不上（换号 / 游戏更新改了窗口类）→ 退一步自动认游戏窗口。
+        # 预置/已录宏按「格子名 + 当前画面比例」换算，只要认出当前游戏窗口就能算对。
         try:
             import charm_auto
 
@@ -1073,6 +1075,12 @@ def resolve_events_for_replay(
 
             out = lister_geom.synth_slot_events(events, pos, cur_scene)
             return out, "已按 %s 布局换算这一格（格中心 + 上架按钮）" % cur_scene.mode
+        if not slot_name:
+            return (
+                [dict(e) for e in events],
+                "录制于 %s 窗口、当前是 %s 窗口，比例不同无法直接换算，"
+                "按原始坐标回放可能错位" % (rec_scene.mode, cur_scene.mode),
+            )
         raise CrossModeError(
             "这一格不是标准两击宏（录制于 %s 窗口），当前是 %s 窗口，"
             "请右键这一格「重新录制」后再摆"

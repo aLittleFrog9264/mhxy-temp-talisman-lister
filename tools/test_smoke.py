@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
 """摆符助手独立版回归：核心纯函数 + 页面/窗口接线（离屏，不碰真实桌面）。"""
+import inspect
 import os
 import sys
 import tempfile
 from pathlib import Path
+
+import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -351,7 +354,7 @@ with tempfile.TemporaryDirectory() as td:
     chk("拿不到画面：先清掉旧高亮", mp2._hint_cell, None)
     chk("拿不到画面：补认定时器已排上", mp2._probe_retry_timer.isActive(), True)
     fake.frame = object()
-    charm_auto.scan_grid = lambda frame, book=None: _FakeScan()
+    charm_auto.scan_grid = lambda frame, book=None, mode="16:9": _FakeScan()
     mp2._probe_retry_tick()
     chk("补认拿到帧：点亮 1-1", mp2._hint_cell, "1-1")
     chk("补认成功：计时器停掉、计数清零",
@@ -369,7 +372,7 @@ with tempfile.TemporaryDirectory() as td:
         def pick(self):
             return None
 
-    charm_auto.scan_grid = lambda frame, book=None: _EmptyScan()
+    charm_auto.scan_grid = lambda frame, book=None, mode="16:9": _EmptyScan()
     mp2._probe_last_at = 0.0
     mp2.probe_on_focus("show")
     chk("抓到帧但没符：不排补认",
@@ -407,6 +410,54 @@ with tempfile.TemporaryDirectory() as td:
 
 mp_global.lister_scene_problem = _orig_scene_problem
 charm_auto.scan_grid = _orig_scan_grid
+
+print("\n== 摆符 4:3 同步（图标抠图 / 扫描模式 / 区域口径）==")
+chk("盘面 9:16：拒绝还原（返回 None）",
+    auto_region.from_ratio(_grid, (0, 0, 720, 1280)), None)
+chk("摊位计数框 9:16：拒绝还原",
+    auto_region.from_ratio(_stall, (0, 0, 720, 1280)), None)
+chk("老区域（价格框）仍走旧口径、不受 4:3 改动影响",
+    auto_region.from_ratio(auto_region.PRICE_FIRST_ITEM, (0, 0, 1920, 1136)),
+    (892, 437, 1048, 479))
+chk("4:3 页签回弹点就是「道具」",
+    tab_guard.recover_point((0, 0, 1536, 1209)),
+    tab_guard.point_of("道具", (0, 0, 1536, 1209)))
+chk("9:16 页签落点返回 None",
+    tab_guard.point_of("道具", (0, 0, 720, 1280)), None)
+
+_orig_resolve2 = mp_global.game_focus.resolve_hwnd
+_orig_rect2 = mp_global.client_rect_screen
+try:
+    mp_global.game_focus.resolve_hwnd = lambda target=None: 123
+    mp_global.client_rect_screen = lambda hwnd: (0, 0, 720, 1280)
+    _p916 = mp_global.lister_scene_problem(None)
+    chk("9:16 竖屏：拒绝并说明 16:9 与 4:3",
+        ("9:16" in _p916 and "16:9 与 4:3" in _p916), True)
+    mp_global.client_rect_screen = lambda hwnd: None
+    chk("取不到窗口：不拦截（交给原流程提示）", mp_global.lister_scene_problem(None), "")
+finally:
+    mp_global.game_focus.resolve_hwnd = _orig_resolve2
+    mp_global.client_rect_screen = _orig_rect2
+
+_cell_img = np.zeros((120, 120, 3), np.uint8)
+_cell_img[:75] = (255, 0, 0)
+_cell_img[80:] = (0, 255, 0)
+_p16 = charm_auto.icon_patch(_cell_img)
+_p43 = charm_auto.icon_patch(_cell_img, "4:3")
+chk("4:3 图标抠图比例与 16:9 不同（避开下方等级字）",
+    bool((_p16 != _p43).any()), True)
+chk("scan_grid 支持 mode 参数",
+    "mode: str = \"16:9\"" in inspect.getsource(charm_auto.scan_grid), True)
+chk("CharmScanner 记录当前比例",
+    "self.mode = scene.mode" in inspect.getsource(charm_auto.CharmScanner._grab), True)
+_src_page = (ROOT / "src" / "macro_page.py").read_text(encoding="utf-8")
+chk("页面扫描传入当前窗口比例",
+    "mode=getattr(scanner, \"mode\", \"16:9\")" in _src_page, True)
+chk("页面比例守卫提示 16:9 与 4:3",
+    "摆符只支持 16:9 与 4:3 画面" in _src_page, True)
+chk("页面开摆按格子名跨比例合成", "slot_name=name" in _src_page, True)
+chk("页面开摆前有比例守卫",
+    "lister_scene_problem(self._game_target or macro.get(\"target\"))" in _src_page, True)
 
 print(f"\n结果：{_ok}/{_total} 通过")
 sys.exit(0 if _ok == _total else 1)

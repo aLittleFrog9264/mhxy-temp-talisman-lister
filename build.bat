@@ -36,7 +36,7 @@ copy /Y "LICENSE" "dist\摆符助手\LICENSE" >nul
 copy /Y "启动.bat" "dist\摆符助手\启动.bat" >nul
 
 echo === 4/4 压缩发布包 ===
-"%PY%" -c "import shutil; shutil.make_archive('CharmToolbox-v1.1.1-win64', 'zip', root_dir='dist', base_dir='摆符助手')"
+"%PY%" -c "import shutil; shutil.make_archive('CharmToolbox-v1.2.0-win64', 'zip', root_dir='dist', base_dir='摆符助手')"
 if errorlevel 1 (
     echo [警告] zip 压缩失败，可直接使用 dist\摆符助手 文件夹
 )
@@ -44,5 +44,5 @@ if errorlevel 1 (
 echo.
 echo 打包完成：
 echo   dist\摆符助手\摆符助手.exe  （整个文件夹拷走即可）
-echo   CharmToolbox-v1.1.1-win64.zip
+echo   CharmToolbox-v1.2.0-win64.zip
 pause

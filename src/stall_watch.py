@@ -263,7 +263,19 @@ class StallWatcher:
             found = find_target_window(self._target)
         except Exception as e:                   # noqa: BLE001
             log("stall watch find window failed: %s" % e)
-            return None
+            found = None
+        if not (found and found.get("hwnd")):
+            # 2026-12-21：指纹没对上（换客户端 / 换窗口类，如 4:3 的 mygame_x64r）
+            # → 退一步自动认游戏窗口（与识别高亮 / 前台守卫同一套）。
+            try:
+                import charm_auto
+
+                fp = charm_auto.auto_game_target()
+                if fp:
+                    found = find_target_window(fp)
+            except Exception as e:               # noqa: BLE001
+                log("stall watch auto target failed: %s" % e)
+                found = None
         if found and found.get("hwnd"):
             hwnd = int(found["hwnd"])
             self._hwnd_cache = hwnd

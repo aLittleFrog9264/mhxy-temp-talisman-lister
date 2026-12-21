@@ -43,18 +43,15 @@ from typing import Any, Dict, Optional, Tuple
 import cv2
 import numpy as np
 
-import auto_region
 import capture
 from logger import log
 from macro import client_rect_screen, find_target_window
 
-# ---- 三个页签的中心（**画面区**比例：x ÷ 画面宽、y ÷ 画面高）----------
-# 原实拍口径是「x ÷ 画面宽、y ÷ 整窗高」：0.790 × 1136 = 897.44，其中 56 是
-# 标签栏 → 画面内 y = 841.44 / 1080 = 0.779111。16:9 带标签栏时逐像素等价；
-# 16:9 不带标签栏（无标签栏偏移）同样落在正确的画面位置。
-TAB_ITEM = (0.591, 0.779111)   # 道具
-TAB_PET = (0.660, 0.779111)    # 召唤灵（摆符第 2 击的落点就压在它身上）
-TAB_LOOK = (0.724, 0.779111)   # 外观
+# ---- 三个页签的中心（**历史 16:9 常量，仅作对照**；现行落点按画面比例取
+# `lister_geom.tab_points`：16:9 基准 1920×1080 / 4:3 基准 1536×1152）--------
+TAB_ITEM = (0.591, 0.790)      # 道具
+TAB_PET = (0.660, 0.790)       # 召唤灵（摆符第 2 击的落点就压在它身上）
+TAB_LOOK = (0.724, 0.790)      # 外观
 TAB_NAMES: Tuple[str, ...] = ("道具", "召唤灵", "外观")
 RATIOS: Dict[str, Tuple[float, float]] = {
     "道具": TAB_ITEM,
@@ -64,10 +61,10 @@ RATIOS: Dict[str, Tuple[float, float]] = {
 # 只认这两个：外观不在摆符的点击路径上，少抓一块就少 2ms。
 CHECKED: Tuple[str, ...] = ("道具", "召唤灵")
 
-# ---- 取样块（相对画面区中心；按钮内上方那段纯填充，避开文字）---------------
-SWATCH_DY = -0.021037       # 画面区高度往上约 2.1%（1136 基准下约 23px）
-SWATCH_W = 0.016            # 取样宽（画面区宽度比例）
-SWATCH_H = 0.016830         # 取样高（画面区高度比例，1136 基准下约 18px）
+# ---- 取样块（相对页签中心；按钮内上方那段纯填充，避开文字）------------------
+SWATCH_DY = -0.020        # 中心往上 2% 客户区高度（1136 基准下约 23px）
+SWATCH_W = 0.016          # 取样宽（画面区宽度比例）
+SWATCH_H = 0.016          # 取样高（客户区高度比例，约 18px）
 
 # ---- 饱和度判据 ------------------------------------------------------------
 SELECTED_MIN_S = 110.0    # 选中页签的填充饱和度下限（实测 165~176）
@@ -86,22 +83,14 @@ def _client(client) -> Optional[Tuple[int, int, int, int]]:
 
 
 def _scene(client):
-    """客户区 → 检测出的画面区 Scene（仅 16:9 可用；4:3 未标定返回 None）。"""
+    """客户区 → `scene_geom.Scene`（16:9 / 4:3，带/不带标签栏、侧边面板都识别）。"""
     try:
         import scene_geom
 
-        scene = scene_geom.detect_scene(client)
-        if scene is None or not scene_geom.supports_lister(scene):
-            return None
-        return scene
-    except Exception as e:                      # noqa: BLE001
+        return scene_geom.detect_scene(client)
+    except Exception as e:                       # noqa: BLE001
         log("tab guard scene detect failed: %s" % e)
         return None
-
-
-def _view(client) -> Optional[Tuple[int, int, int, int]]:
-    scene = _scene(client)
-    return scene.rect if scene is not None else None
 
 
 def point_of(name: str, client) -> Optional[Tuple[int, int]]:
@@ -109,8 +98,10 @@ def point_of(name: str, client) -> Optional[Tuple[int, int]]:
     import lister_geom
 
     rect = _client(client)
-    scene = _scene(client) if rect is not None else None
-    if rect is None or scene is None:
+    if rect is None:
+        return None
+    scene = _scene(rect)
+    if scene is None:
         return None
     g = lister_geom.geom(scene.mode)
     base = g.tab_points.get(name) if g is not None else None
@@ -132,7 +123,7 @@ def swatch_of(name: str, client) -> Optional[Tuple[int, int, int, int]]:
 
     rect = _client(client)
     pt = point_of(name, client)
-    scene = _scene(client) if rect is not None else None
+    scene = _scene(rect) if rect is not None else None
     if rect is None or pt is None or scene is None:
         return None
     g = lister_geom.geom(scene.mode)
@@ -232,12 +223,25 @@ class TabWatcher:
         if not self._target:
             return None, None
         if self._hwnd is None:
+            found = None
             try:
                 found = find_target_window(self._target)
             except Exception as e:               # noqa: BLE001
                 log("tab guard find window failed: %s" % e)
-                return None, None
             hwnd = int(found["hwnd"]) if found and found.get("hwnd") else 0
+            if not hwnd:
+                # 2026-12-21：指纹没对上（换客户端 / 换窗口类，如 4:3 的 mygame_x64r）
+                # → 退一步自动认游戏窗口（与识别高亮 / 前台守卫同一套）。
+                try:
+                    import charm_auto
+
+                    fp = charm_auto.auto_game_target()
+                    if fp:
+                        found = find_target_window(fp)
+                        hwnd = int(found["hwnd"]) if found and found.get("hwnd") else 0
+                except Exception as e:           # noqa: BLE001
+                    log("tab guard auto target failed: %s" % e)
+                    hwnd = 0
             if not hwnd:
                 return None, None
             self._hwnd = hwnd

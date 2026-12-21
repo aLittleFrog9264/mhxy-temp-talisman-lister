@@ -164,7 +164,7 @@ def lister_scene_problem(target) -> str:
     if scene is None:
         return (
             "认不出游戏画面比例（窗口可能太小 / 被裁切）："
-            "摆符只支持 16:9 画面（带不带多开标签栏都行）"
+            "摆符只支持 16:9 与 4:3 画面（带不带多开标签栏都行）"
         )
     if not scene_geom.supports_lister(scene):
         ratio = "9:16" if scene.mode == "9:16" else str(scene.mode or "未知")
@@ -847,7 +847,11 @@ class MacroPage(QWidget):
             # 已经拿到游戏帧了：窗口是好的，不再补认（后面认没认出临时符都不补）
             self._probe_retry_timer.stop()
             self._probe_retries = 0
-            scan = charm_auto.scan_grid(frame, book=self._icon_book())
+            # 4:3 用专用图标抠图比例（scanner.mode 在抓图那一刻按当前窗口比例设置）
+            scan = charm_auto.scan_grid(
+                frame, book=self._icon_book(),
+                mode=getattr(scanner, "mode", "16:9") or "16:9",
+            )
             cell = scan.pick()
             detail = "，".join(
                 "%d-%d:%.2f" % (r + 1, c + 1, scan.scores.get((r, c), 0.0))

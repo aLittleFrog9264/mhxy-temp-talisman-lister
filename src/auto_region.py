@@ -116,26 +116,31 @@ def box_to_ratio(
     src: str = "fixed",
     alt43: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
-    """原 1920×1136（16:9 画面 1080 + 56 标签栏）客户区像素框 → 画面区比例。
+    """客户区像素矩形 → 客户区比例（0~1）。
 
-    2026-12-17（摆符助手 v1.0.0）：比例统一改为「画面区比例」——
-    x / 1920、y 先减去基准标签栏 56 再 / 1080。16:9 带标签栏时与旧口径逐像素
-    等价；16:9 不带标签栏（客户区就是画面区）时由 `from_ratio` 直接还原到画面区。
-
-    `alt43`：4:3 画面区比例（`lister_geom.content_region("4:3", ...)`）。4:3 的
-    界面布局不是 16:9 的等比缩放，必须单独标定；`from_ratio` 在 4:3 窗口下只认
-    这一项，没给就返回 None（拒绝抓图/点击）。
+    `alt43`（2026-12-21，摆符 4:3 支持）：传了它就是「scene-aware 区域」——
+    除原有 rx/ry/rw/rw 外再存两套**画面区相对比例**：
+      * `scene169`：16:9 画面区基准（1920×1080，y 已扣基准标签栏 56）；
+      * `alt43`   ：4:3 独立标定的画面区基准（1536×1152，见 `lister_geom.py`）。
+    `from_ratio()` 见到带 `alt43` 的区域会走 `from_ratio_scene()` 按当前窗口
+    实际比例还原（16:9 带/不带标签栏、4:3 带/不带标签栏、侧边聊天面板都适配，
+    9:16 等未标定比例返回 None 拒绝抓图）。**没传 `alt43` 的老区域口径一个
+    字节都不变**，其它功能（抢非珍 / 抢公示 / 记账…）不受影响。
     """
-    rx, ry, rw, rh = scene_geom.baseline_to_content(box, img_w, img_h)
+    x0, y0, x1, y1 = box
+    w = float(img_w) or 1.0
+    h = float(img_h) or 1.0
     out: Dict[str, Any] = {
-        "mode": "win",          # 画面区相对坐标（16:9 基准 1920×1080）
+        "mode": "win",          # 客户区相对坐标（区别于老的绝对像素框）
         "src": src,             # fixed = 内置写死；manual = 用户手动框选
-        "rx": rx,
-        "ry": ry,
-        "rw": rw,
-        "rh": rh,
+        "rx": x0 / w,
+        "ry": y0 / h,
+        "rw": (x1 - x0) / w,
+        "rh": (y1 - y0) / h,
     }
     if alt43:
+        sx, sy, sw, sh = scene_geom.baseline_to_content(box, img_w, img_h)
+        out["scene169"] = {"rx": sx, "ry": sy, "rw": sw, "rh": sh}
         out["alt43"] = dict(alt43)
     return out
 
@@ -631,12 +636,17 @@ def looks_like_listing(text: str) -> bool:
 # 缩放由 from_ratio() 还原，不做任何运行时定位。
 STALL_COUNT_BOX = (450, 360, 640, 408)          # ① 16:9 摆摊界面板标题行
 STALL_COUNT_DIALOG_BOX = (496, 236, 700, 292)   # ② 16:9 上架弹窗左上角徽标
-# 4:3 实拍（2026-12-17 用户 1536×1209，标签栏 57）标定：两框 OCR 均读出
-# 「我的摊位1/8」置信 1.0；由 lister_geom 的 4:3 基准（1536×1152）换算成比例。
-STALL_COUNT = box_to_ratio(
-    STALL_COUNT_BOX, alt43=lister_geom.content_region("4:3", "stall_panel"))
-STALL_COUNT_DIALOG = box_to_ratio(
-    STALL_COUNT_DIALOG_BOX, alt43=lister_geom.content_region("4:3", "stall_dialog"))
+# 4:3 实拍（2026-12-17，1536×1209 = 1152 画面 + 57 标签栏）标定：两框 OCR 均读出
+# 「我的摊位1/8」置信 1.0；与 16:9 一样是独立标定、不是等比缩放。
+# 2026-12-21：摆符 4:3 支持 —— 这两块走 scene-aware 还原（带 alt43 的区域）。
+STALL_COUNT: Dict[str, Any] = box_to_ratio(
+    STALL_COUNT_BOX,
+    alt43=lister_geom.content_region("4:3", "stall_panel"),
+)
+STALL_COUNT_DIALOG: Dict[str, Any] = box_to_ratio(
+    STALL_COUNT_DIALOG_BOX,
+    alt43=lister_geom.content_region("4:3", "stall_dialog"),
+)
 
 
 def stall_count_region() -> Dict[str, Any]:
@@ -801,37 +811,51 @@ def shift_region(region: Dict[str, Any], dx: int = 0, dy: int = 0) -> Dict[str, 
 def scene_view(client: Rect) -> Optional[Rect]:
     """客户区 → 游戏**画面区** (x0, y0, x1, y1)（屏幕物理像素）。
 
-    现在走 `scene_geom.detect_scene`：按 16:9 / 4:3 / 9:16 反解标签栏高度，
-    16:9 带标签栏（1920×1136 → 画面 1920×1080）与不带标签栏（1920×1080）
-    都能得到正确的画面区；右侧聊天面板撑宽客户区时由 fallback 估算。
-    4:3 / 9:16 也能返回画面区；摆符已标定 16:9 与 4:3，9:16 未标定（见 `from_ratio`）。
+    侧边聊天面板会把客户区横向撑宽，但画面区始终 16:9、锚定左上，
+    顶部标签栏恒占高度 4.93%（见 `TAB_BAR_RATIO` 上面的实测表）。
+    客户区比 16:9 还窄时（窗口被拖得很瘦）就把宽度截到客户区，此时退回
+    「整窗宽度 = 画面宽度」的老行为，不会点出窗口外。
     """
-    scene = scene_geom.detect_scene(client)
-    return scene.rect if scene else None
+    try:
+        cx0, cy0, cx1, cy1 = (int(v) for v in client)
+    except (TypeError, ValueError):
+        return None
+    cw, ch = cx1 - cx0, cy1 - cy0
+    if cw < 16 or ch < 16:
+        return None
+    tab = int(round(ch * TAB_BAR_RATIO))
+    sh = ch - tab
+    if sh < 16:                       # 异常小的窗口：别硬减出负高度
+        sh, tab = ch, 0
+    sw = int(round(sh * SCENE_ASPECT))
+    if sw > cw:                       # 比 16:9 更窄：按客户区宽度封顶
+        sw = cw
+    elif cw - sw <= cw * SCENE_DOCK_EPS:
+        sw = cw                       # 差得太少，当没有面板（见 SCENE_DOCK_EPS）
+    return (cx0, cy0 + tab, cx0 + sw, cy1)
 
 
 def scene_width(client: Rect) -> int:
     """画面区宽度（像素）；客户区不可用时返回 0。"""
-    scene = scene_geom.detect_scene(client)
-    return 0 if not scene else scene.width
+    view = scene_view(client)
+    return 0 if not view else int(view[2] - view[0])
 
 
-def from_ratio(region: Dict[str, Any], client: Rect) -> Optional[Rect]:
-    """画面区比例 → 屏幕**物理像素**矩形。client 来自 GetClientRect/ClientToScreen。
+def from_ratio_scene(region: Dict[str, Any], client: Rect) -> Optional[Rect]:
+    """scene-aware 区域还原（摆符 4:3 支持，2026-12-21）。
 
-    x、y 都按检测出的画面区（去掉标签栏后的内容区）还原：
-    16:9 用 region 本身的 `rx/ry/rw/rh`（带/不带标签栏、侧边聊天面板都映射到
-    1920×1080 基准）；4:3 用 `region["alt43"]`（独立标定的 1536×1152 基准）。
-    4:3 没给 alt43 或 9:16 等未标定比例 → 返回 None（调用方必须放弃抓图与点击）。
+    `region` 必须是 `box_to_ratio(..., alt43=...)` 生成的（带 `scene169` + `alt43`）：
+      * 当前窗口是 16:9 → 用 `scene169`（1920×1080 画面区基准，自动适配带/不带
+        多开标签栏、侧边聊天面板、窗口缩放）；
+      * 当前窗口是 4:3 → 用 `alt43`（1536×1152 独立标定，界面不是 16:9 等比缩放）；
+      * 9:16 / 认不出比例的窗口 → 返回 None，调用方必须放弃抓图/点击。
     """
     scene = scene_geom.detect_scene(client)
     if scene is None or not scene_geom.supports_lister(scene):
         return None
-    src = region
-    if scene.mode == "4:3":
-        src = region.get("alt43") or {}
-        if not src:
-            return None
+    src = region.get("alt43") if scene.mode == "4:3" else region.get("scene169")
+    if not src:
+        return None
     try:
         rx = float(src["rx"])
         ry = float(src["ry"])
@@ -840,7 +864,7 @@ def from_ratio(region: Dict[str, Any], client: Rect) -> Optional[Rect]:
     except (KeyError, TypeError, ValueError):
         return None
     if not (-1.0 <= rx <= 2.0 and -1.0 <= ry <= 2.0):
-        return None                      # 明显坏数据别拿去截屏
+        return None
     sx0, sy0, sx1, sy1 = scene.rect
     sw = float(sx1 - sx0)
     sh = float(sy1 - sy0)
@@ -850,6 +874,47 @@ def from_ratio(region: Dict[str, Any], client: Rect) -> Optional[Rect]:
     y0 = int(round(sy0 + ry * sh))
     x1 = int(round(sx0 + (rx + rw) * sw))
     y1 = int(round(sy0 + (ry + rh) * sh))
+    return (x0, y0, max(x0 + 8, x1), max(y0 + 8, y1))
+
+
+def from_ratio(region: Dict[str, Any], client: Rect) -> Optional[Rect]:
+    """画面区比例 → 屏幕**物理像素**矩形。client 来自 GetClientRect/ClientToScreen。
+
+    x 按「画面区宽度」还原（2026-12-05 起）；y 仍按整窗高度还原——
+    后者与「减标签栏、再按 1080 缩放」在代数上完全恒等，改它没有收益，
+    只会平白多一份回归风险。
+
+    2026-12-21：带 `alt43` 的 scene-aware 区域（摆符盘面 / 摊位计数两框）改走
+    `from_ratio_scene()`，按当前窗口 16:9 / 4:3 用各自标定还原；其余老区域
+    口径一个字节都不变。
+    """
+    if "alt43" in region or "scene169" in region:
+        return from_ratio_scene(region, client)
+    try:
+        rx = float(region["rx"])
+        ry = float(region["ry"])
+        rw = float(region["rw"])
+        rh = float(region["rh"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (-1.0 <= rx <= 2.0 and -1.0 <= ry <= 2.0):
+        return None                      # 明显坏数据别拿去截屏
+    cx0, cy0, cx1, cy1 = client
+    cw = float(cx1 - cx0)
+    ch = float(cy1 - cy0)
+    if cw < 16 or ch < 16 or rw <= 0 or rh <= 0:
+        return None
+    view = scene_view(client)
+    if view is None:
+        return None
+    vx0, _vy0, vx1, _vy1 = view
+    vw = float(vx1 - vx0)
+    if vw < 8:
+        return None
+    x0 = int(round(vx0 + rx * vw))
+    y0 = int(round(cy0 + ry * ch))
+    x1 = int(round(vx0 + (rx + rw) * vw))
+    y1 = int(round(cy0 + (ry + rh) * ch))
     return (x0, y0, max(x0 + 8, x1), max(y0 + 8, y1))
 
 

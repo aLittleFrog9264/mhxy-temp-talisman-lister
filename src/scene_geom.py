@@ -92,7 +92,7 @@ def detect_scene(client: Optional[Rect]) -> Optional[Scene]:
 
     - 16:9 带标签栏（1920×1136）→ tab=56；
     - 16:9 不带标签栏（1920×1080）→ tab=0；
-    - 4:3 带/不带标签栏 → mode="4:3"，现版本摆符会拒绝使用；
+    - 4:3 带/不带标签栏 → mode="4:3"（摆符已按 4:3 实拍单独标定，见 `lister_geom.py`）；
     - 右侧有聊天面板且不是三种比例 → fallback 估算（16:9 + 老比例标签栏）。
     """
     if not client:

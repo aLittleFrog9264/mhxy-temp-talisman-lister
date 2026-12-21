@@ -21,10 +21,9 @@
 记黑册（与第几格无关，道具前移照样有效），落盘 `charm_icons/`，下次启动直接
 带着用。
 
-坐标口径：画面区比例（16:9 基准 1920×1080、4:3 基准 1536×1152，见 `lister_geom.py`；
-`auto_region.box_to_ratio` / `from_ratio` 按窗口比例还原），窗口移动、带/不带标签栏
-与等比缩放都不用重新标定。16:9 基准图来自用户 1920×1136 实拍；4:3 来自 2026-12-17
-用户 1536×1209 实拍（标签栏 57）。
+坐标口径与项目其它页一致：客户区比例（`auto_region.box_to_ratio` / `from_ratio`，
+x 按 16:9 画面区宽度、y 按客户区高度），窗口移动与等比缩放都不用重新标定。
+基准图是用户 2026-12-10 给的两张 1920×1135 实拍。
 
 历史：自动点击那一套（`AutoLister`）已于 2026-12-10 下线并删除；现行口径见
 `docs/需求-摆符识别与高亮.md`。
@@ -88,6 +87,18 @@ CHARM_ICON_FILE = "charm_icon.png"
 CHARM_ICON_SIZE = 40
 # 一格里的图标取在哪：上下 5%~78%（避开下面那行「115级」），左右 8%~92%。
 ICON_CROP = (0.05, 0.08, 0.78, 0.92)
+# 4:3 专用抠图比例（2026-12-21 按用户 4:3 实拍标定）：4:3 格子里图标更靠上、
+# 更大，沿用 16:9 的 5%~78% 会把「115级」那行也抠进去 —— 实测真临时符相似度
+# 只有 0.15~0.19，反而被 1-2 的青蓝宝石（0.41）压过去（会点错成宝石）。
+# 4:3 取 0%~62% 高、4%~90% 宽：同一张实拍 11 个真符 0.74~0.80，宝石/武器 ≤0.28。
+ICON_CROP_43 = (0.00, 0.04, 0.62, 0.90)
+
+
+def _icon_crop_for(mode: str) -> Tuple[float, float, float, float]:
+    """按画面比例取图标抠图比例：4:3 用专用标定，其余（16:9）沿用老口径。"""
+    return ICON_CROP_43 if str(mode or "") == "4:3" else ICON_CROP
+
+
 CHARM_NCC_MIN = 0.60
 # 「第一个该摆哪一格」的**相对**分数线（2026-12-10 实跑修正）：
 # 背包里这批 115 级符跟参考图只像到 0.5x 左右，死守 CHARM_NCC_MIN(0.60) 会把真正
@@ -125,15 +136,19 @@ def load_icon_ref(path: Optional[str] = None):
 ICON_REF = load_icon_ref()
 
 
-def icon_patch(cell) -> Optional[np.ndarray]:
-    """把一格图标抠成 `CHARM_ICON_SIZE × CHARM_ICON_SIZE`（BGR uint8）。"""
+def icon_patch(cell, mode: str = "16:9") -> Optional[np.ndarray]:
+    """把一格图标抠成 `CHARM_ICON_SIZE × CHARM_ICON_SIZE`（BGR uint8）。
+
+    `mode` 为 "4:3" 时用 4:3 实拍标定的抠图比例（`ICON_CROP_43`），其余沿用 16:9。
+    """
     if cell is None or getattr(cell, "size", 0) == 0:
         return None
     h, w = cell.shape[:2]
     if h < 16 or w < 16:
         return None
-    y0, y1 = int(h * ICON_CROP[0]), max(int(h * ICON_CROP[2]), int(h * ICON_CROP[0]) + 2)
-    x0, x1 = int(w * ICON_CROP[1]), max(int(w * ICON_CROP[3]), int(w * ICON_CROP[1]) + 2)
+    crop = _icon_crop_for(mode)
+    y0, y1 = int(h * crop[0]), max(int(h * crop[2]), int(h * crop[0]) + 2)
+    x0, x1 = int(w * crop[1]), max(int(w * crop[3]), int(w * crop[1]) + 2)
     try:
         return cv2.resize(cell[y0:y1, x0:x1], (CHARM_ICON_SIZE, CHARM_ICON_SIZE),
                           interpolation=cv2.INTER_AREA)
@@ -159,12 +174,15 @@ def _best_ncc(patch, templates) -> float:
     return best
 
 
-def icon_score(cell, ref=None) -> float:
-    """一格图标与「临时符」参考图的相似度（-1~1，同图 1.0）。"""
+def icon_score(cell, ref=None, mode: str = "16:9") -> float:
+    """一格图标与「临时符」参考图的相似度（-1~1，同图 1.0）。
+
+    `mode` 同 `icon_patch`：4:3 格子按 4:3 专用抠图比例算。
+    """
     r = ICON_REF if ref is None else ref
     if r is None:
         return 0.0
-    patch = icon_patch(cell)
+    patch = icon_patch(cell, mode)
     if patch is None:
         return 0.0
     try:
@@ -282,16 +300,17 @@ MIN_CLIENT_H = 600
 
 
 def grid_region() -> Dict[str, Any]:
-    """4 列 × 5 行道具格的区域副本（16:9 与 4:3 两套画面区比例）。
+    """4 列 × 5 行道具格的区域副本（16:9 与 4:3 各自标定的画面区比例）。
 
-    4:3 标定来自用户 2026-12-17 实拍（1536×1209，标签栏 57）：格框
-    (913,347)-(1393,947)、列中心 973/1093/1213/1333、行中心 407/527/647/767/887；
-    换算成 4:3 画面区基准（1536×1152）的比例后由 `from_ratio` 按窗口还原。
+    2026-12-21：4:3 支持 —— 4:3 不是 16:9 的等比缩放（格距 96→120、格框更宽），
+    单独用 `lister_geom` 的 4:3 实拍标定（1536×1209 = 1152 画面 + 57 标签栏：
+    格框 (913,347)-(1393,947)，换算到 1536×1152 画面区基准）。
     """
     import lister_geom
 
     return auto_region.box_to_ratio(
-        GRID_BOX, alt43=lister_geom.content_region("4:3", "grid"))
+        GRID_BOX, alt43=lister_geom.content_region("4:3", "grid")
+    )
 
 
 # ---------------------------------------------------------------- 看图（纯函数，可测）
@@ -369,8 +388,9 @@ def charm_candidates(scores: Dict[Tuple[int, int], float]) -> List[Tuple[int, in
     return sorted(k for k, v in scores.items() if v >= cut)
 
 
-def scan_grid(frame, ref=_GLOBAL_REF, book: Optional[IconBook] = None) -> GridScan:
-    """在一帧「4×5 道具格」里挑出**第一个真·临时符**。
+def scan_grid(frame, ref=_GLOBAL_REF, book: Optional[IconBook] = None,
+              mode: str = "16:9") -> GridScan:
+    """在一帧「4×5 道具格」里挑出**第一个真·临时符**（`mode` = 当前画面比例）。
 
     三步走：
       ① **颜色**：找蓝色图标（蓝色临时符的绶带 + 淡青纸面）。这一步回答「能不能点」，
@@ -419,14 +439,14 @@ def scan_grid(frame, ref=_GLOBAL_REF, book: Optional[IconBook] = None) -> GridSc
         scored: List[Tuple[float, int, int]] = []
         for row, col in blue:
             x0, y0, x1, y1 = _cell_box(w, h, row, col)
-            patch = icon_patch(frame[y0:y1, x0:x1])
+            patch = icon_patch(frame[y0:y1, x0:x1], mode)
             if book is not None and patch is not None and book.veto(patch):
                 out.vetoed += 1
                 continue
             score = 0.0
             if use_ref is not None or book is not None:
                 if use_ref is not None:
-                    score = icon_score(frame[y0:y1, x0:x1], use_ref)
+                    score = icon_score(frame[y0:y1, x0:x1], use_ref, mode)
                 if book is not None and patch is not None:
                     score = max(score, book.score(patch))
             out.blues.append((row, col))
@@ -504,6 +524,9 @@ class CharmScanner:
         self._target: Optional[Dict[str, Any]] = None
         self._hwnd: Optional[int] = None
         self._dpr = 1.0
+        # 最近一次抓图时当前游戏窗口的画面比例（"16:9" / "4:3"）；
+        # `scan_grid(..., mode=scanner.mode)` 用它选 4:3 专用图标抠图比例。
+        self.mode = "16:9"
         self.set_target(target)
 
     @property
@@ -514,6 +537,7 @@ class CharmScanner:
         self._target = dict(target) if target else None
         self._hwnd = None
         self._dpr = 1.0
+        self.mode = "16:9"
 
     def resolve(self) -> bool:
         """确定目标窗口（有指纹按指纹找，找不到就自动认游戏窗口）。"""
@@ -557,6 +581,13 @@ class CharmScanner:
         rect = self.client_rect()
         if not hwnd or not rect:
             return None
+        try:
+            import scene_geom
+
+            scene = scene_geom.detect_scene(rect)
+            self.mode = scene.mode if scene is not None else ""
+        except Exception:                         # noqa: BLE001
+            self.mode = "16:9"
         abs_rect = auto_region.from_ratio(region, rect)
         if not abs_rect:
             return None
